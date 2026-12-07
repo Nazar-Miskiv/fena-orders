@@ -1,6 +1,6 @@
 # Fena Orders
 
-Browse products, place an order for an existing customer, and run the order through payment, expiry, or a full refund. The browser shows the order and payment states separately. A background worker closes unpaid orders and delivers simulated confirmations.
+Browse products, place an order for an existing customer, and run the order through payment, expiry, or a full refund. The browser shows the order status and the latest payment attempt. A background worker closes unpaid orders and delivers simulated confirmations.
 
 [Source on GitHub](https://github.com/Nazar-Miskiv/fena-orders) · [How to run the demo](#run-the-demo) · [Architecture](#how-an-order-moves-through-the-system) · [Verification](#verification)
 
@@ -19,12 +19,12 @@ npm run dev
 
 Wait for `API listening on http://127.0.0.1:3001` and `Order worker ready` in the terminal. Vite can display its URL before the API starts. Open the [storefront](http://127.0.0.1:5174). Vite forwards API requests to port 3001. The worker runs as a separate process, and PostgreSQL listens on local port 55434. The seed and Compose credentials are for local use.
 
-| Try this                                                                               | What to check                                                                                                                                                               |
-| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Add one Oak Chair, check out as `gb@example.test`, and use `SAVE10`.                   | The details page shows a £100 subtotal, £10 discount, £18 VAT, and a £108 total.                                                                                            |
-| Simulate a failed payment, then a successful one.                                      | The failed attempt leaves the order pending. The successful attempt shows paid immediately. The worker logs a simulated failure and retries the confirmation independently. |
-| Issue a full refund and reopen the details from order history.                         | The order and payment state show refunded, with the £108 refund amount and timestamp.                                                                                       |
-| Check out as `ie@example.test` with the same chair and coupon, then close the browser. | The total is €121.77. With the worker running, the unpaid order expires after ten minutes. Reopen the details to see the updated state.                                     |
+| Try this                                                                               | What to check                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Add one Oak Chair, check out as `gb@example.test`, and enter `SAVE10`.                 | Before creating the order, checkout shows a £100 subtotal, £10 discount, £18 VAT, and £108 total.                                                                                                                       |
+| Simulate a failed payment and reload the details. Then simulate a successful payment.  | The order stays pending after the failure and shows the declined attempt and its time after reload. After payment succeeds, the order shows paid and the confirmation email status updates when the worker delivers it. |
+| Issue a full refund and reopen the details from order history.                         | Search using the same customer email. The order shows refunded with the £108 amount and timestamp.                                                                                                                      |
+| Check out as `ie@example.test` with the same chair and coupon, then close the browser. | The total is €121.77. The worker expires the unpaid order after ten minutes and makes the reserved chair available again.                                                                                               |
 
 The seed also includes the furniture-only coupon `FURN20`, expired coupon `OLD10`, and products with a missing currency price or no stock.
 
@@ -60,17 +60,21 @@ flowchart TB
 
 PostgreSQL keeps order updates, inventory, customer counters and confirmation enqueueing within one database transaction. Drizzle supplies typed queries and versioned migrations. pg-boss uses the same database for durable retries and dead-letter recovery.
 
-**Checkout fixes the price and deadline.** The existing customer's email selects the delivery country and currency. The API applies one eligible customer coupon before country VAT, rounds per line in minor units, and stores the resulting amounts. A category coupon applies only to matching lines. Missing currency prices are rejected. Inventory is checked at checkout and again when paying. Unpaid orders hold no reservation.
+**Quotes and reusable coupons.** `POST /api/orders/quote` accepts the checkout payload and returns the subtotal, discount, VAT, total and line amounts without creating an order. The existing customer's email selects the delivery country and currency. An eligible customer-owned coupon can be reused on later orders. Each order accepts one coupon, applied before VAT and only to eligible categories. Quotes and checkout share the pricing calculation, which rounds per line in minor units.
 
-**Payment and expiry coordinate through database locks.** Payment compares the database clock with the saved deadline. The worker selects up to 100 due pending orders per sweep using a partial index and `FOR UPDATE SKIP LOCKED`. It commits status changes and abandoned counters together. A restarted worker picks up remaining orders by their saved deadlines. A delayed sweep can leave a pending label visible briefly, while the API rejects late payment immediately.
+**Inventory reservation and expiry.** Checkout locks products in ID order, rechecks prices and availability, deducts the reserved quantity from available stock, and creates the order in the same transaction. A failed payment keeps the reservation until the original ten-minute deadline. Payment consumes the reservation, and expiry returns the reserved quantity and increments the abandoned count. Products explicitly marked for backorder can have negative availability. Pre-migration open orders have no reservation, so they still check and deduct available stock at payment. If that stock is unavailable, payment returns a conflict with the affected product and the open order will expire at its existing deadline.
 
-**Confirmation is separate from the payment response.** Successful payment, stock deduction, the completed counter, and creation of the pg-boss job commit together. Delivery failures leave payment intact. The worker retries and preserves exhausted jobs for manual recovery. [Order worker operations](docs/order-worker.md)
+**Payments and confirmation.** The database clock governs the payment deadline. The worker claims up to 100 open orders per sweep with `FOR UPDATE SKIP LOCKED`. The order has one lifecycle status and each accepted payment attempt has its own outcome and timestamp. Successful payment, the completed count and the confirmation job commit together. The details page displays the last payment attempt and the simulated email delivery status. Set `SIMULATE_EMAIL_FAILURE_RATE` between `0` and `1` to simulate a transient failure on the initial delivery attempt. The default is `0`. [Order worker operations](docs/order-worker.md)
 
-**Refund is an idempotent full reversal in the demo.** Repeating the request returns the same refund amount and timestamp. The completed count records the historical payment. Inventory is not automatically replenished.
+**Full refunds and counters.** A repeated full refund returns the original refund amount and timestamp. The completed count measures historical successful payments and includes refunded orders. A financial refund leaves available stock unchanged because there is no returns intake in the demo. Stock would be replenished after a returned item was received and approved for resale.
+
+**Request retries and order history.** Send an `Idempotency-Key` with order creation and payment attempts. Retrying the same request with that key replays the saved response, including a declined payment. Reusing a key with different request data returns `409`. Use a new key for a new payment attempt. The browser supplies keys automatically. `GET /api/orders?email=gb%40example.test&limit=20` returns `orders` and `nextCursor`. Pass that cursor with the same email to request the next page. The default limit is 20 and the maximum is 100. Email lookup is a demo history filter. Production requires sign-in and order-level access control.
+
+**Server configuration.** Set `HOST=0.0.0.0` when running the API in a container. The default bind address is `127.0.0.1` and the default `PORT` is `3001`.
 
 ## Verification
 
-Run the unit tests and build from the repository root.
+With Docker running, one command starts isolated PostgreSQL, applies migrations, and runs pricing, API integration, and React tests.
 
 ```sh
 npm test
@@ -78,19 +82,13 @@ npm run format:check
 npm run build
 ```
 
-Create a dedicated integration database once, then run the integration suite.
+The runner uses a temporary PostgreSQL container on a dynamically assigned local port and stops it after the suite. Use `npm run test:integration` to run only the API integration suite. You can supply `TEST_DATABASE_URL` to use a dedicated database whose name ends in `_test`.
 
-```sh
-docker compose exec -T postgres createdb -U fena fena_orders_local_test
-TEST_DATABASE_URL=postgres://fena:fena@127.0.0.1:55434/fena_orders_local_test npm run test:integration
-```
-
-The test database name must end in `_test`. The suite applies migrations and uses isolated fixture IDs and queue schemas.
-
-| Test layer                                                  | Evidence                                                                                                                                                                                                  |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Pricing](api/tests/pricing.test.ts)                        | Minor-unit rounding, category discounts, missing prices, stock policies, and duplicate lines                                                                                                              |
-| [HTTP and PostgreSQL](api/tests/orders.integration.test.ts) | Ten-minute deadline persistence, bounded sweeps around locked rows, late payment conflicts, single counter increments, rollback, confirmation retry and dead-letter recovery, and idempotent full refunds |
+| Test layer                                                  | Coverage                                                                                                                                                                                               |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Pricing](api/tests/pricing.test.ts)                        | Rounding, category discounts, missing prices, stock policies and duplicate lines                                                                                                                       |
+| [HTTP and PostgreSQL](api/tests/orders.integration.test.ts) | Quote totals, customer and coupon validation, inventory reservation and release, expiry races, persistent attempts, request replay, paginated history, confirmation delivery and recovery, and refunds |
+| [React](web/src/pages/orders.test.tsx)                      | Checkout totals before creation, coupon recalculation, and persisted payment and confirmation information on order details                                                                             |
 
 ### Manual acceptance
 
@@ -98,18 +96,18 @@ Run the demo walkthrough on desktop and mobile. Check history and reload a direc
 
 ## Known limitations
 
-The demo uses a shared order list and simulated providers. Customer registration, sign-in, customer and catalog administration, and partial refunds are outside its scope. Confirmation recovery is manual and time-limited. See the [worker operations guide](docs/order-worker.md) for the replay command and rollout sequence.
+The demo uses email-filtered history and simulated providers. Customer registration, sign-in, customer and catalog administration, and partial refunds are outside its scope. Confirmation recovery is manual and time-limited. See the [worker operations guide](docs/order-worker.md) for the replay command and rollout sequence.
 
 ## Production readiness
 
-Before deploying, add order-level authorization, provider idempotency and authenticated webhooks, secret management, tested database backups and migrations, and alerts for the oldest pending order, queue lag, retries, dead letters, and database saturation. Roll out the expiry index before starting the worker. Size the connection pools for both API and worker traffic.
+Before deploying, add order-level authorization, provider idempotency and authenticated webhooks, secret management, tested database backups and migrations, and alerts for the oldest pending order, queue lag, retries, dead letters, and database saturation. Apply the database migration with the previous API and worker stopped, then start the updated services. Size the connection pools for both API and worker traffic.
 
 ## AI-assisted development
 
-The implementation reuses existing order-processing code. The storefront and batch expiry are recorded in separate commits.
+The assessment builds on the previous Fena implementation's [minor-unit pricing](api/src/orders/domain/pricing.ts), [order HTTP routes](api/src/orders/http/routes.ts), and [full-refund flow](api/src/orders/application/refund.ts). The review changes extend these modules with shared quote pricing, payment attempt history, and paginated order history.
 
-Codex helped inspect the HTTP and transaction contracts, implement changes, and run checks. Examples from the working conversation are summarized below.
+Codex helped review the implementation, make the changes, and verify them. Below are verbatim Ukrainian excerpts from the feedback supplied as prompts in the follow-up Codex conversation.
 
-- **Identify reusable components and their dependencies.** Traced checkout, payment, and worker calls before choosing the client and expiry changes.
-- **Check every PDF requirement.** Mapped functional requirements to API and browser scenarios, then validated the required documentation and artifacts.
-- **Explore batch expiry using the stored deadline.** Worked through how PostgreSQL row locks coordinate payment and concurrent workers, then verified that a late payment is rejected and the abandoned counter changes once.
+- “Невдалі спроби оплати ніде не зберігаються.” This led to persisting each accepted attempt and showing the latest result after a reload.
+- “Додайте preview-ендпоінт для розрахунку суми (POST /orders/quote) і показуйте підсумок на checkout.” This led to sharing checkout pricing with the preview endpoint and recalculating after coupon changes.
+- “Для integration-тестів треба вручну створити БД, тому зробіть одну команду, яка все підніме, або налаштуйте globalSetup.” This led to the disposable PostgreSQL setup in the test runner.

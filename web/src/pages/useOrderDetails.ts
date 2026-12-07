@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { orderApi } from '../features/orders/api/orderApi'
+import {
+  newIdempotencyKey,
+  orderApi,
+  RequestError,
+} from '../features/orders/api/orderApi'
 import type { Order, OrderAction } from '../features/orders/model/orderTypes'
 
 export function useOrderDetails(id: string) {
@@ -11,6 +15,10 @@ export function useOrderDetails(id: string) {
   const [secondsRemaining, setSecondsRemaining] = useState<number>()
   const submitting = useRef(false)
   const requestRevision = useRef(0)
+  const paymentRequest = useRef<{
+    action: 'success' | 'failure'
+    key: string
+  } | null>(null)
 
   useEffect(() => {
     const requestVersion = ++requestRevision.current
@@ -27,8 +35,7 @@ export function useOrderDetails(id: string) {
     }
   }, [id, refreshCount])
 
-  const expiresAt =
-    order?.paymentStatus === 'pending' ? order.expiresAt : undefined
+  const expiresAt = order?.status === 'open' ? order.expiresAt : undefined
   useEffect(() => {
     if (!expiresAt) return
     const deadline = Date.parse(expiresAt)
@@ -71,6 +78,35 @@ export function useOrderDetails(id: string) {
     }
   }, [expiresAt, id])
 
+  const awaitingConfirmation = Boolean(order?.paidAt && !order?.confirmation)
+  useEffect(() => {
+    if (!awaitingConfirmation) return
+    let active = true
+    let polling = false
+    const timer = window.setInterval(async () => {
+      if (polling || submitting.current) return
+      polling = true
+      const requestVersion = requestRevision.current
+      try {
+        const value = await orderApi.details(id)
+        if (
+          active &&
+          !submitting.current &&
+          requestVersion === requestRevision.current
+        )
+          setOrder(value)
+      } catch {
+        // A later poll can recover from a transient network error.
+      } finally {
+        polling = false
+      }
+    }, 2000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [awaitingConfirmation, id])
+
   async function submitAction(action: OrderAction) {
     if (submitting.current) return
     submitting.current = true
@@ -80,18 +116,33 @@ export function useOrderDetails(id: string) {
     setNotice('')
     try {
       if (action === 'refund') {
-        setOrder(await orderApi.refund(id))
+        const refund = await orderApi.refund(id)
+        setOrder((current) => ({ ...current, ...refund }))
         setNotice('Full refund completed.')
       } else {
-        const result = await orderApi.pay(id, action)
+        const previousRequest = paymentRequest.current
+        const request =
+          previousRequest?.action === action
+            ? previousRequest
+            : { action, key: newIdempotencyKey() }
+        paymentRequest.current = request
+        const result = await orderApi.pay(id, action, request.key)
+        paymentRequest.current = null
         setOrder(result.order)
+        if (request === previousRequest) setRefreshCount((count) => count + 1)
         setNotice(
           action === 'success'
             ? 'Payment completed.'
-            : 'Payment declined. You can try again before the deadline.',
+            : 'Payment attempt declined.',
         )
       }
     } catch (reason) {
+      if (
+        action !== 'refund' &&
+        reason instanceof RequestError &&
+        reason.status < 500
+      )
+        paymentRequest.current = null
       setError(reason instanceof Error ? reason.message : 'The request failed.')
       try {
         setOrder(await orderApi.details(id))

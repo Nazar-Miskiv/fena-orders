@@ -1,4 +1,4 @@
-import type { Order } from '../features/orders/model/orderTypes'
+import type { Order, Quote } from '../features/orders/model/orderTypes'
 import { money, when } from '../features/orders/presentation/orderDisplay'
 
 export function OrderSummary({ order }: { order: Order }) {
@@ -23,23 +23,36 @@ export function OrderSummary({ order }: { order: Order }) {
       </section>
       <section className="panel">
         <h2 className="mb-3 text-lg font-semibold">Order summary</h2>
-        <dl className="grid grid-cols-[1fr_auto] gap-2">
-          <dt>Subtotal</dt>
-          <dd>{format(order.subtotalMinor)}</dd>
-          <dt>Discount</dt>
-          <dd>{format(order.discountMinor)}</dd>
-          <dt>VAT</dt>
-          <dd>{format(order.vatMinor)}</dd>
-          <dt className="font-semibold">Total</dt>
-          <dd className="font-semibold">{format(order.totalMinor)}</dd>
-          {order.refund && (
-            <>
-              <dt>Refunded on {when(order.refund.refundedAt)}</dt>
-              <dd>{format(order.refund.amountMinor)}</dd>
-            </>
-          )}
-        </dl>
+        <OrderTotals quote={order} refund={order.refund} />
       </section>
     </>
+  )
+}
+
+export function OrderTotals({
+  quote,
+  refund,
+}: {
+  quote: Quote
+  refund?: Order['refund']
+}) {
+  const format = (amount: number) => money(amount, quote.currency)
+  return (
+    <dl className="grid grid-cols-[1fr_auto] gap-2">
+      <dt>Subtotal</dt>
+      <dd>{format(quote.subtotalMinor)}</dd>
+      <dt>Discount</dt>
+      <dd>{format(quote.discountMinor)}</dd>
+      <dt>VAT</dt>
+      <dd>{format(quote.vatMinor)}</dd>
+      <dt className="font-semibold">Total</dt>
+      <dd className="font-semibold">{format(quote.totalMinor)}</dd>
+      {refund && (
+        <>
+          <dt>Refunded on {when(refund.refundedAt)}</dt>
+          <dd>{format(refund.amountMinor)}</dd>
+        </>
+      )}
+    </dl>
   )
 }

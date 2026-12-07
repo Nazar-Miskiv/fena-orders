@@ -3,6 +3,7 @@ import type { orders } from '../../db/schema'
 export function presentOrder({
   email: _email,
   customerId: _customerId,
+  inventoryReserved: _inventoryReserved,
   ...order
 }: typeof orders.$inferSelect) {
   return {

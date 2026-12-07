@@ -1,36 +1,38 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Db, Tx } from '../../db/connection'
 import { orders } from '../../db/schema'
+import { releaseInventory } from './inventory'
 import { incrementCustomerOrderCount } from './store'
 
-export async function expirePendingOrder(tx: Tx, id: string) {
-  const [expired] = await tx
+export async function expirePendingOrder(
+  tx: Tx,
+  lockedOrder: typeof orders.$inferSelect,
+) {
+  await tx
     .update(orders)
-    .set({ status: 'expired', paymentStatus: 'expired' })
-    .where(
-      and(
-        eq(orders.id, id),
-        eq(orders.paymentStatus, 'pending'),
-        sql`${orders.expiresAt} <= clock_timestamp()`,
-      ),
-    )
-    .returning({ customerId: orders.customerId })
+    .set({ status: 'expired', inventoryReserved: false })
+    .where(eq(orders.id, lockedOrder.id))
 
-  if (expired)
-    await incrementCustomerOrderCount(
-      tx,
-      expired.customerId,
-      'abandonedOrdersCount',
-    )
+  if (lockedOrder.inventoryReserved)
+    await releaseInventory(tx, lockedOrder.items)
+  await incrementCustomerOrderCount(
+    tx,
+    lockedOrder.customerId,
+    'abandonedOrdersCount',
+  )
 }
 
 export function expireDueOrders(db: Db, limit = 100) {
   return db.transaction(async (tx) => {
     const claimedOrders = await tx
-      .select({ id: orders.id })
+      .select({
+        id: orders.id,
+        items: orders.items,
+        reserved: orders.inventoryReserved,
+      })
       .from(orders)
       .where(
-        sql`${orders.paymentStatus} = 'pending' and ${orders.expiresAt} <= statement_timestamp()`,
+        sql`${orders.status} = 'open' and ${orders.expiresAt} <= statement_timestamp()`,
       )
       .orderBy(asc(orders.expiresAt), asc(orders.id))
       .limit(limit)
@@ -40,7 +42,7 @@ export function expireDueOrders(db: Db, limit = 100) {
 
     const expired = await tx
       .update(orders)
-      .set({ status: 'expired', paymentStatus: 'expired' })
+      .set({ status: 'expired', inventoryReserved: false })
       .where(
         inArray(
           orders.id,
@@ -48,6 +50,11 @@ export function expireDueOrders(db: Db, limit = 100) {
         ),
       )
       .returning({ customerId: orders.customerId })
+
+    await releaseInventory(
+      tx,
+      claimedOrders.flatMap((order) => (order.reserved ? order.items : [])),
+    )
 
     const expiredByCustomer = new Map<string, number>()
     for (const { customerId } of expired) {

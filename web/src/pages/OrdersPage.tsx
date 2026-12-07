@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { Button } from '../components/ui/button'
 import { orderApi } from '../features/orders/api/orderApi'
@@ -6,41 +6,96 @@ import type { Order } from '../features/orders/model/orderTypes'
 import { money, when } from '../features/orders/presentation/orderDisplay'
 
 export function OrdersPage() {
+  const [email, setEmail] = useState(
+    () => sessionStorage.getItem('order-history-email') ?? '',
+  )
+  const [query, setQuery] = useState(email)
   const [orders, setOrders] = useState<Order[]>()
+  const [cursor, setCursor] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
+
   useEffect(() => {
+    if (!query) return
     let active = true
-    orderApi.list().then(
-      (items) => {
-        if (active) setOrders(items)
-      },
-      (reason: Error) => {
-        if (active) setError(reason.message)
-      },
-    )
+    setBusy(true)
+    orderApi
+      .list(query)
+      .then(
+        (page) => {
+          if (!active) return
+          setOrders(page.orders)
+          setCursor(page.nextCursor)
+        },
+        (reason: Error) => {
+          if (active) setError(reason.message)
+        },
+      )
+      .finally(() => {
+        if (active) setBusy(false)
+      })
     return () => {
       active = false
     }
-  }, [reload])
+  }, [query, reload])
+
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const value = email.trim().toLowerCase()
+    sessionStorage.setItem('order-history-email', value)
+    setQuery(value)
+    setOrders(undefined)
+    setCursor(null)
+    setError('')
+    setReload((count) => count + 1)
+  }
+
+  async function loadMore() {
+    if (!cursor || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const page = await orderApi.list(query, cursor)
+      setOrders((current) => [...(current ?? []), ...page.orders])
+      setCursor(page.nextCursor)
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : 'Could not load orders.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <>
       <h1 className="mb-6 text-4xl font-semibold tracking-tight">Orders</h1>
-      {error ? (
-        <div className="panel">
-          <p role="alert">{error}</p>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setError('')
-              setReload(reload + 1)
-            }}
-          >
-            Retry
-          </Button>
-        </div>
-      ) : !orders ? (
+      <form
+        onSubmit={search}
+        className="panel mb-6 flex flex-wrap items-end gap-3"
+      >
+        <label className="text-sm font-medium">
+          Customer email
+          <input
+            className="field mt-1"
+            type="email"
+            required
+            maxLength={254}
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </label>
+        <Button type="submit" disabled={busy}>
+          Find orders
+        </Button>
+      </form>
+      {error && (
+        <p role="alert" className="mb-3 text-red-800">
+          {error}
+        </p>
+      )}
+      {!query || (!orders && error) ? null : !orders ? (
         <p role="status">Loading orders…</p>
       ) : !orders.length ? (
         <div className="panel">
@@ -57,7 +112,6 @@ export function OrdersPage() {
                 <th className="pb-3">Order</th>
                 <th className="pb-3">Created</th>
                 <th className="pb-3">Order status</th>
-                <th className="pb-3">Payment status</th>
                 <th className="pb-3 text-right">Total</th>
               </tr>
             </thead>
@@ -73,8 +127,9 @@ export function OrdersPage() {
                     </Link>
                   </td>
                   <td>{when(order.createdAt)}</td>
-                  <td className="capitalize">{order.status}</td>
-                  <td className="capitalize">{order.paymentStatus}</td>
+                  <td className="capitalize">
+                    {order.status === 'open' ? 'Pending' : order.status}
+                  </td>
                   <td className="text-right">
                     {money(order.totalMinor, order.currency)}
                   </td>
@@ -96,11 +151,21 @@ export function OrdersPage() {
                   {money(order.totalMinor, order.currency)}
                 </p>
                 <p>
-                  Order: {order.status} · Payment: {order.paymentStatus}
+                  Order: {order.status === 'open' ? 'Pending' : order.status}
                 </p>
               </li>
             ))}
           </ul>
+          {cursor && (
+            <Button
+              className="mt-4"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void loadMore()}
+            >
+              Load more
+            </Button>
+          )}
         </div>
       )}
     </>

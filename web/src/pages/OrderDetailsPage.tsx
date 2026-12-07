@@ -1,5 +1,6 @@
 import { Link, useParams } from 'react-router'
 import { Button } from '../components/ui/button'
+import { when } from '../features/orders/presentation/orderDisplay'
 import { OrderSummary } from './OrderSummary'
 import { useOrderDetails } from './useOrderDetails'
 
@@ -48,9 +49,26 @@ function OrderDetails({ id }: { id: string }) {
           <section className="panel md:col-span-2">
             <h2 className="mb-3 text-lg font-semibold">Order status</h2>
             <p className="capitalize">
-              Order: {order.status} · Payment: {order.paymentStatus}
+              Order: {order.status === 'open' ? 'Pending' : order.status}
             </p>
-            {order.paymentStatus === 'pending' && (
+            {order.lastPaymentAttempt && (
+              <p className="mt-2">
+                Last payment attempt:{' '}
+                {order.lastPaymentAttempt.outcome === 'failure'
+                  ? 'Declined'
+                  : 'Successful'}{' '}
+                · {when(order.lastPaymentAttempt.attemptedAt)}
+              </p>
+            )}
+            {order.paidAt && (
+              <p className="mt-2">
+                Confirmation email:{' '}
+                {order.confirmation
+                  ? `Sent ${when(order.confirmation.sentAt)}`
+                  : 'Delivery unconfirmed'}
+              </p>
+            )}
+            {order.status === 'open' && (
               <>
                 {secondsRemaining !== undefined && (
                   <p className="mt-2 text-sm">
@@ -79,7 +97,7 @@ function OrderDetails({ id }: { id: string }) {
                 </div>
               </>
             )}
-            {order.paymentStatus === 'paid' && (
+            {order.status === 'paid' && (
               <Button
                 className="mt-4"
                 disabled={busy}

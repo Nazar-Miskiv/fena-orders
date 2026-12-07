@@ -4,7 +4,14 @@ import type { Db } from '../db/connection'
 import { orderQueues } from './orderJobs'
 import { confirmationDeliveries, orders } from '../db/schema'
 
-export async function registerConfirmationWorker(db: Db, boss: PgBoss) {
+export async function registerConfirmationWorker(
+  db: Db,
+  boss: PgBoss,
+  failureRate = Number(process.env.SIMULATE_EMAIL_FAILURE_RATE ?? 0),
+) {
+  if (!Number.isFinite(failureRate) || failureRate < 0 || failureRate > 1) {
+    throw new Error('SIMULATE_EMAIL_FAILURE_RATE must be between 0 and 1.')
+  }
   await boss.work<{ orderId: string }>(
     orderQueues.confirmation,
     { includeMetadata: true },
@@ -17,7 +24,7 @@ export async function registerConfirmationWorker(db: Db, boss: PgBoss) {
       if (!order?.paidAt)
         throw new Error('Confirmation requires a successful payment.')
 
-      if (job.retryCount === 0) {
+      if (job.retryCount === 0 && Math.random() < failureRate) {
         console.log(
           `Simulated transient delivery failure for order ${order.id}`,
         )

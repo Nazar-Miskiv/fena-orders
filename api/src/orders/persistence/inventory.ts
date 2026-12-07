@@ -38,3 +38,20 @@ export async function consumeInventory(
       .where(eq(products.id, item.productId))
   }
 }
+
+export async function releaseInventory(tx: Tx, items: readonly OrderItem[]) {
+  const quantities = new Map<string, number>()
+  for (const { productId, quantity } of items) {
+    quantities.set(productId, (quantities.get(productId) ?? 0) + quantity)
+  }
+  if (!quantities.size) return
+  const lockedProducts = await lockInventory(tx, [...quantities.keys()])
+  for (const product of lockedProducts) {
+    await tx
+      .update(products)
+      .set({
+        inStock: sql`${products.inStock} + ${quantities.get(product.id)}`,
+      })
+      .where(eq(products.id, product.id))
+  }
+}

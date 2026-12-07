@@ -15,8 +15,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx api/scripts/seed.ts",
     "build": "tsc --noEmit && vite build web",
-    "test": "vitest run api/tests/pricing.test.ts",
-    "test:integration": "vitest run api/tests/orders.integration.test.ts",
+    "test": "node api/scripts/test.mjs",
+    "test:integration": "node api/scripts/test.mjs api/tests/orders.integration.test.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "serve": "concurrently -k -n api,worker \"tsx api/src/server.ts --serve-web\" \"tsx api/src/worker.ts\""
@@ -39,6 +39,7 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.15.0",
@@ -47,6 +48,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "concurrently": "^9.2.0",
     "drizzle-kit": "^0.31.0",
+    "jsdom": "^26.1.0",
     "prettier": "^3.10.2",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",

@@ -23,12 +23,7 @@ export const orderStatus = pgEnum('order_status', [
   'expired',
   'refunded',
 ])
-export const paymentStatus = pgEnum('payment_status', [
-  'pending',
-  'paid',
-  'expired',
-  'refunded',
-])
+export const paymentOutcome = pgEnum('payment_outcome', ['success', 'failure'])
 
 export const customers = pgTable('customers', {
   id: text().primaryKey(),
@@ -77,7 +72,7 @@ export const orders = pgTable(
     currency: currency().notNull(),
     couponCode: text(),
     status: orderStatus().notNull().default('open'),
-    paymentStatus: paymentStatus().notNull().default('pending'),
+    inventoryReserved: boolean().notNull().default(false),
     createdAt: timestamp({ withTimezone: true }).notNull(),
     expiresAt: timestamp({ withTimezone: true }).notNull(),
     paidAt: timestamp({ withTimezone: true }),
@@ -89,9 +84,14 @@ export const orders = pgTable(
     items: jsonb().$type<OrderItem[]>().notNull(),
   },
   (table) => [
+    index('orders_email_history_idx').on(
+      table.email,
+      table.createdAt,
+      table.id,
+    ),
     index('orders_pending_expiry_idx')
       .on(table.expiresAt, table.id)
-      .where(sql`${table.paymentStatus} = 'pending'`),
+      .where(sql`${table.status} = 'open'`),
   ],
 )
 
@@ -102,4 +102,29 @@ export const confirmationDeliveries = pgTable('confirmation_deliveries', {
   recipient: text().notNull(),
   body: text().notNull(),
   sentAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+})
+
+export const paymentAttempts = pgTable(
+  'payment_attempts',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id),
+    outcome: paymentOutcome().notNull(),
+    attemptedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('payment_attempts_order_idx').on(
+      table.orderId,
+      table.attemptedAt,
+      table.id,
+    ),
+  ],
+)
+
+export const idempotencyKeys = pgTable('idempotency_keys', {
+  key: text().primaryKey(),
+  fingerprint: text().notNull(),
+  response: jsonb().notNull(),
 })

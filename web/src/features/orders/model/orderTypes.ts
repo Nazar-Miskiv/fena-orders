@@ -20,18 +20,26 @@ type OrderItem = {
   totalMinor: number
 }
 
-export type Order = {
-  id: string
-  createdAt: string
-  expiresAt: string
-  status: 'open' | 'paid' | 'expired' | 'refunded'
-  paymentStatus: 'pending' | 'paid' | 'expired' | 'refunded'
+export type Quote = {
   currency: 'GBP' | 'EUR'
   subtotalMinor: number
   discountMinor: number
   vatMinor: number
   totalMinor: number
   items: OrderItem[]
+}
+
+export type Order = Quote & {
+  id: string
+  createdAt: string
+  expiresAt: string
+  paidAt?: string | null
+  status: 'open' | 'paid' | 'expired' | 'refunded'
+  lastPaymentAttempt?: {
+    outcome: 'success' | 'failure'
+    attemptedAt: string
+  } | null
+  confirmation?: { sentAt: string } | null
   refund?: { amountMinor: number; currency: string; refundedAt: string } | null
 }
 

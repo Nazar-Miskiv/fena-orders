@@ -1,8 +1,9 @@
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { databaseTime, type Db } from '../../db/connection'
-import { orders } from '../../db/schema'
+import { orders, paymentAttempts } from '../../db/schema'
 import type { OrderQueue } from '../../queue/orderJobs'
 import { OrderError } from '../domain/error'
+import { idempotent } from './idempotency'
 import { presentOrder } from './presenter'
 import { expirePendingOrder } from '../persistence/expiryStore'
 import { consumeInventory, lockInventory } from '../persistence/inventory'
@@ -15,48 +16,68 @@ export async function payOrder(
   queue: OrderQueue,
   id: string,
   outcome: PaymentOutcome,
+  key?: string,
 ) {
-  const result = await db.transaction(async (tx) => {
-    const order = await lockOrder(tx, id)
+  const result = await idempotent(
+    db,
+    key,
+    'pay-order',
+    { id, outcome },
+    async (tx) => {
+      const order = await lockOrder(tx, id)
 
-    if (order.paymentStatus !== 'pending') {
-      throw new OrderError('Order can no longer be paid.', 409)
-    }
+      if (order.status !== 'open') {
+        throw new OrderError('Order can no longer be paid.', 409)
+      }
 
-    const expire = async () => {
-      await expirePendingOrder(tx, id)
-      return null
-    }
+      const expire = async () => {
+        await expirePendingOrder(tx, order)
+        return null
+      }
 
-    if ((await databaseTime(tx)) >= order.expiresAt) return expire()
+      const requiresStockDeduction =
+        outcome === 'success' && !order.inventoryReserved
+      if (requiresStockDeduction && (await databaseTime(tx)) >= order.expiresAt)
+        return expire()
 
-    if (outcome === 'failure') return { outcome, order: presentOrder(order) }
+      const legacyStock = requiresStockDeduction
+        ? await lockInventory(
+            tx,
+            order.items.map((item) => item.productId),
+          )
+        : null
+      const attemptedAt = await databaseTime(tx)
+      if (attemptedAt >= order.expiresAt) return expire()
+      if (legacyStock) await consumeInventory(tx, order.items, legacyStock)
 
-    const lockedProducts = await lockInventory(
-      tx,
-      order.items.map((item) => item.productId),
-    )
+      const [lastPaymentAttempt] = await tx
+        .insert(paymentAttempts)
+        .values({ orderId: id, outcome, attemptedAt: sql`clock_timestamp()` })
+        .returning()
 
-    const paidAt = await databaseTime(tx)
-    if (paidAt >= order.expiresAt) return expire()
+      if (outcome === 'failure') {
+        return {
+          outcome,
+          order: { ...presentOrder(order), lastPaymentAttempt },
+        }
+      }
 
-    await consumeInventory(tx, order.items, lockedProducts)
+      const [paid] = await tx
+        .update(orders)
+        .set({ status: 'paid', inventoryReserved: false, paidAt: attemptedAt })
+        .where(eq(orders.id, id))
+        .returning()
 
-    const [paid] = await tx
-      .update(orders)
-      .set({ status: 'paid', paymentStatus: 'paid', paidAt })
-      .where(eq(orders.id, id))
-      .returning()
+      await incrementCustomerOrderCount(
+        tx,
+        paid.customerId,
+        'completedOrdersCount',
+      )
+      await queue.scheduleConfirmation(tx, id)
 
-    await incrementCustomerOrderCount(
-      tx,
-      paid.customerId,
-      'completedOrdersCount',
-    )
-    await queue.scheduleConfirmation(tx, id)
-
-    return { outcome, order: presentOrder(paid) }
-  })
+      return { outcome, order: { ...presentOrder(paid), lastPaymentAttempt } }
+    },
+  )
 
   if (!result) {
     throw new OrderError('The payment window expired.', 409)
