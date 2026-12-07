@@ -41,6 +41,47 @@ export function normalizeItems(items: readonly RequestedItem[]) {
   return quantities
 }
 
+function priceLine(
+  product: PricingProduct,
+  quantity: number,
+  customer: PricingCustomer,
+  coupon?: PricingCoupon,
+): OrderItem {
+  if (quantity > product.inStock && !product.allowSellingWhenOutOfStock) {
+    throw new OrderError(`Insufficient stock for ${product.name}.`, 409)
+  }
+
+  const unitMinor =
+    customer.orderCurrency === 'GBP' ? product.gbpMinor : product.eurMinor
+
+  if (unitMinor === null)
+    throw new OrderError(
+      `${product.name} is unavailable in ${customer.orderCurrency}.`,
+    )
+
+  const subtotalMinor = unitMinor * quantity
+
+  const discountMinor = coupon
+    ? Math.round((subtotalMinor * coupon.discountPercentage) / 100)
+    : 0
+
+  const taxableMinor = subtotalMinor - discountMinor
+  const vatMinor = Math.round(
+    (taxableMinor * vatRates[customer.deliveryCountry]) / 100,
+  )
+
+  return {
+    productId: product.id,
+    name: product.name,
+    quantity,
+    unitMinor,
+    subtotalMinor,
+    discountMinor,
+    vatMinor,
+    totalMinor: taxableMinor + vatMinor,
+  }
+}
+
 export function calculateOrder(
   requested: ReadonlyMap<string, number>,
   catalog: readonly PricingProduct[],
@@ -56,44 +97,13 @@ export function calculateOrder(
 
     if (!product) throw new OrderError('A selected product was not found.')
 
-    if (quantity > product.inStock && !product.allowSellingWhenOutOfStock) {
-      throw new OrderError(`Insufficient stock for ${product.name}.`, 409)
-    }
-
-    const unitMinor =
-      customer.orderCurrency === 'GBP' ? product.gbpMinor : product.eurMinor
-
-    if (unitMinor === null)
-      throw new OrderError(
-        `${product.name} is unavailable in ${customer.orderCurrency}.`,
-      )
-
-    const subtotalMinor = unitMinor * quantity
-
-    const eligible =
+    const lineCoupon =
       coupon &&
       (coupon.category === null || coupon.category === product.category)
-    couponMatches ||= Boolean(eligible)
-
-    const discountMinor = eligible
-      ? Math.round((subtotalMinor * coupon.discountPercentage) / 100)
-      : 0
-
-    const taxable = subtotalMinor - discountMinor
-    const vatMinor = Math.round(
-      (taxable * vatRates[customer.deliveryCountry]) / 100,
-    )
-
-    items.push({
-      productId,
-      name: product.name,
-      quantity,
-      unitMinor,
-      subtotalMinor,
-      discountMinor,
-      vatMinor,
-      totalMinor: taxable + vatMinor,
-    })
+        ? coupon
+        : undefined
+    couponMatches ||= lineCoupon !== undefined
+    items.push(priceLine(product, quantity, customer, lineCoupon))
   }
 
   if (coupon && !couponMatches)
