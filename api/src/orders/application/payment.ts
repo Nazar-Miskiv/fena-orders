@@ -5,12 +5,8 @@ import type { OrderQueue } from '../../queue/orderJobs'
 import { OrderError } from '../domain/error'
 import { presentOrder } from './presenter'
 import { expirePendingOrder } from '../persistence/expiryStore'
-import {
-  deductStock,
-  incrementCustomerOrderCount,
-  lockOrder,
-  lockProducts,
-} from '../persistence/store'
+import { consumeInventory, lockInventory } from '../persistence/inventory'
+import { incrementCustomerOrderCount, lockOrder } from '../persistence/store'
 
 export type PaymentOutcome = 'success' | 'failure'
 
@@ -36,7 +32,7 @@ export async function payOrder(
 
     if (outcome === 'failure') return { outcome, order: presentOrder(order) }
 
-    const stock = await lockProducts(
+    const lockedProducts = await lockInventory(
       tx,
       order.items.map((item) => item.productId),
     )
@@ -44,17 +40,7 @@ export async function payOrder(
     const paidAt = await databaseTime(tx)
     if (paidAt >= order.expiresAt) return expire()
 
-    for (const item of order.items) {
-      const product = stock.find((row) => row.id === item.productId)
-      if (
-        !product ||
-        (product.inStock < item.quantity && !product.allowSellingWhenOutOfStock)
-      ) {
-        throw new OrderError(`Insufficient stock for ${item.name}.`, 409)
-      }
-    }
-
-    await deductStock(tx, order.items)
+    await consumeInventory(tx, order.items, lockedProducts)
 
     const [paid] = await tx
       .update(orders)

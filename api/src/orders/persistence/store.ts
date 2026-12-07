@@ -1,7 +1,6 @@
-import { asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import type { Db, Tx } from '../../db/connection'
-import { customers, orders, products } from '../../db/schema'
-import type { RequestedItem } from '../domain/orderItem'
+import { customers, orders } from '../../db/schema'
 import { OrderError } from '../domain/error'
 
 export function listOrders(db: Db) {
@@ -41,22 +40,4 @@ export async function incrementCustomerOrderCount(
     .update(customers)
     .set({ [count]: sql`${customers[count]} + ${amount}` })
     .where(eq(customers.id, customerId))
-}
-
-export function lockProducts(tx: Tx, ids: string[]) {
-  return tx
-    .select()
-    .from(products)
-    .where(inArray(products.id, ids))
-    .orderBy(asc(products.id))
-    .for('update')
-}
-
-export async function deductStock(tx: Tx, items: readonly RequestedItem[]) {
-  for (const item of items) {
-    await tx
-      .update(products)
-      .set({ inStock: sql`${products.inStock} - ${item.quantity}` })
-      .where(eq(products.id, item.productId))
-  }
 }
