@@ -26,7 +26,7 @@ export function CheckoutPage() {
     quote?: Quote
     error?: string
   }>()
-  const request = useRef<{ input: string; key: string } | null>(null)
+  const [quoteRetry, setQuoteRetry] = useState(0)
   const input = JSON.stringify({
     email: email.trim().toLowerCase(),
     couponCode: couponCode.trim().toUpperCase() || undefined,
@@ -38,6 +38,11 @@ export function CheckoutPage() {
   const canQuote =
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && cart.lines.length > 0
   const currentPreview = preview?.input === input ? preview : undefined
+  const pendingRequest = `pending-checkout:${input}`
+  const hasPendingRequest =
+    canQuote && Boolean(sessionStorage.getItem(pendingRequest))
+  const canSubmit =
+    canQuote && (Boolean(currentPreview?.quote) || hasPendingRequest)
 
   useEffect(() => {
     if (!canQuote) return
@@ -59,28 +64,25 @@ export function CheckoutPage() {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [canQuote, input])
+  }, [canQuote, input, quoteRetry])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting.current || !currentPreview?.quote) return
+    if (submitting.current || !canSubmit) return
     submitting.current = true
     setBusy(true)
     setError('')
-    if (request.current?.input !== input) {
-      request.current = { input, key: newIdempotencyKey() }
-    }
     try {
-      const order = await orderApi.create(
-        JSON.parse(input) as Checkout,
-        request.current.key,
-      )
+      const key = sessionStorage.getItem(pendingRequest) ?? newIdempotencyKey()
+      sessionStorage.setItem(pendingRequest, key)
+      const order = await orderApi.create(JSON.parse(input) as Checkout, key)
+      sessionStorage.removeItem(pendingRequest)
       sessionStorage.setItem('order-history-email', email.trim().toLowerCase())
       cart.clear()
       navigate('/orders/' + encodeURIComponent(order.id))
     } catch (reason) {
       if (reason instanceof RequestError && reason.status < 500)
-        request.current = null
+        sessionStorage.removeItem(pendingRequest)
       setError(reason instanceof Error ? reason.message : 'Checkout failed.')
     } finally {
       submitting.current = false
@@ -147,12 +149,24 @@ export function CheckoutPage() {
                 {error || currentPreview?.error}
               </p>
             )}
-            <Button
-              type="submit"
-              disabled={!currentPreview?.quote}
-              className="w-full"
-            >
-              {busy ? 'Creating order…' : 'Create order'}
+            {currentPreview?.error && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setPreview(undefined)
+                  setQuoteRetry((attempt) => attempt + 1)
+                }}
+              >
+                Retry quote
+              </Button>
+            )}
+            <Button type="submit" disabled={!canSubmit} className="w-full">
+              {busy
+                ? 'Submitting order…'
+                : hasPendingRequest
+                  ? 'Retry order'
+                  : 'Create order'}
             </Button>
           </fieldset>
         </section>

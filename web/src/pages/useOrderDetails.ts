@@ -41,14 +41,16 @@ export function useOrderDetails(id: string) {
     const deadline = Date.parse(expiresAt)
     let active = true
     let polling = false
-    let lastCheck = 0
+    let lastCheck = performance.now() - 2000
     function tick() {
       const now = Date.now()
       const seconds = Math.max(0, Math.ceil((deadline - now) / 1000))
       setSecondsRemaining(seconds)
-      if (seconds || submitting.current || polling || now - lastCheck < 2000)
+      const elapsed = performance.now()
+      const interval = seconds ? 4000 : 2000
+      if (submitting.current || polling || elapsed - lastCheck < interval)
         return
-      lastCheck = now
+      lastCheck = elapsed
       polling = true
       const requestVersion = requestRevision.current
       void orderApi

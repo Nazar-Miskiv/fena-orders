@@ -209,3 +209,116 @@ it('refreshes the order after replaying an idempotent payment response', async (
   )
   expect(pay.mock.calls[1]?.[0]).toEqual(pay.mock.calls[0]?.[0])
 })
+
+const auditProduct = {
+  id: 'chair',
+  name: 'Chair',
+  shortDescription: '',
+  category: 'furniture',
+  inStock: 2,
+  allowSellingWhenOutOfStock: false,
+  gbpMinor: 10000,
+  eurMinor: null,
+}
+
+function renderAuditCheckout() {
+  return render(
+    <MemoryRouter>
+      <CartContext.Provider
+        value={{
+          lines: [{ product: auditProduct, quantity: 1 }],
+          add: vi.fn(),
+          quantity: vi.fn(),
+          clear: vi.fn(),
+        }}
+      >
+        <CheckoutPage />
+      </CartContext.Provider>
+    </MemoryRouter>,
+  )
+}
+
+it('recovers a previously failed quote without editing the basket or email', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json(
+        { message: 'Service temporarily unavailable' },
+        { status: 503 },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json(quote))
+  vi.stubGlobal('fetch', fetch)
+  renderAuditCheckout()
+  fireEvent.change(screen.getByLabelText('Email'), {
+    target: { value: 'gb@example.test' },
+  })
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Service temporarily unavailable',
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Retry quote' }))
+  expect(await screen.findByText('£108.00')).toBeTruthy()
+})
+
+it('reuses a checkout key after leaving the page during a lost response', async () => {
+  const requests: unknown[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, options: RequestInit) => {
+      if (url === '/api/orders/quote') {
+        return requests.length
+          ? Response.json({ message: 'Insufficient stock' }, { status: 409 })
+          : Response.json(quote)
+      }
+      requests.push(options.headers)
+      throw new TypeError('Connection lost')
+    }),
+  )
+  for (let visit = 0; visit < 2; visit++) {
+    const page = renderAuditCheckout()
+    fireEvent.change(screen.getByLabelText('Email'), {
+      target: { value: 'gb@example.test' },
+    })
+    if (visit === 0) await screen.findByText('£108.00')
+    else await screen.findByText('Insufficient stock')
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: visit === 0 ? 'Create order' : 'Retry order',
+      }),
+    )
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Connection lost',
+    )
+    page.unmount()
+  }
+  expect(requests).toHaveLength(2)
+  expect(requests[1]).toEqual(requests[0])
+})
+
+it('refreshes the open order while a behind browser clock still shows time remaining', async () => {
+  const deadline = Date.now() - 1000
+  const expiredOrder = { ...order, expiresAt: new Date(deadline).toISOString() }
+  const fakeClock = vi
+    .spyOn(Date, 'now')
+    .mockReturnValue(deadline - 20 * 60_000)
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(expiredOrder))
+    .mockResolvedValue(Response.json({ ...expiredOrder, status: 'expired' }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    render(
+      <MemoryRouter initialEntries={['/orders/test-order']}>
+        <Routes>
+          <Route path="/orders/:id" element={<OrderDetailsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('Payment window: 20:00')).toBeTruthy()
+    expect(
+      await screen.findByText('Order: expired', {}, { timeout: 5000 }),
+    ).toBeTruthy()
+  } finally {
+    fakeClock.mockRestore()
+  }
+})
