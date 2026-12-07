@@ -1,0 +1,61 @@
+{
+  "name": "fena-orders",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web,worker npm:dev:api npm:dev:web npm:dev:worker",
+    "dev:api": "tsx watch api/src/server.ts",
+    "dev:worker": "tsx watch api/src/worker.ts",
+    "dev:web": "vite web",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:seed": "tsx api/scripts/seed.ts",
+    "build": "tsc --noEmit && vite build web",
+    "test": "vitest run api/tests/pricing.test.ts",
+    "test:integration": "vitest run api/tests/orders.integration.test.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "serve": "concurrently -k -n api,worker \"tsx api/src/server.ts --serve-web\" \"tsx api/src/worker.ts\""
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.5.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "class-variance-authority": "^0.7.1",
+    "dotenv": "^17.0.0",
+    "drizzle-orm": "^0.45.4",
+    "express": "^5.1.0",
+    "lucide-react": "^1.88.0",
+    "pg": "^8.16.0",
+    "pg-boss": "^12.40.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-router": "^7.18.7",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss": "^4.3.5",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "concurrently": "^9.2.0",
+    "drizzle-kit": "^0.31.0",
+    "prettier": "^3.10.2",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.27.3"
+    }
+  }
+}
